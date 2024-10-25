@@ -4,9 +4,7 @@ mod format_arg;
 
 use proc_macro::TokenStream;
 use syn::spanned::Spanned;
-use syn::{
-    self, parse::Parser, punctuated::Punctuated, token::Comma, Expr, ExprLit, Lit, LitStr, Token,
-};
+use syn::{self, punctuated::Punctuated, token::Comma, Expr, ExprLit, Lit, LitStr, Token};
 
 use crate::color_context::ColorTag;
 use crate::error::{Error, SpanError};
@@ -25,6 +23,8 @@ pub fn get_args_and_format_string(
 
 /// Parses the arguments of a `format!`-like macro.
 pub fn parse_args(input: TokenStream) -> Result<Punctuated<FormatArg, Comma>, SpanError> {
+    use syn::parse::Parser as _;
+
     let parser = Punctuated::<FormatArg, Token![,]>::parse_terminated;
     parser
         .parse(input)
@@ -40,10 +40,11 @@ pub fn get_format_string(arg: Option<&FormatArg>) -> Result<LitStr, SpanError> {
             }),
             ..
         }) => Ok(s.to_owned()),
-        Some(bad_arg) => {
-            Err(SpanError::new(Error::MustBeStringLiteral, Some(bad_arg.span()),))
-        }
-        None => Ok(util::literal_string(""))
+        Some(bad_arg) => Err(SpanError::new(
+            Error::MustBeStringLiteral,
+            Some(bad_arg.span()),
+        )),
+        None => Ok(util::literal_string("")),
     }
 }
 
@@ -88,7 +89,9 @@ pub fn parse_format_string<'a>(
     }
 
     macro_rules! span {
-        ($inside:expr) => { inner_span(input, lit_str, $inside) };
+        ($inside:expr) => {
+            inner_span(input, lit_str, $inside)
+        };
     }
     macro_rules! err {
         ([$inside:expr] $($e:tt)*) => { SpanError::new($($e)*, Some(span!($inside))) };
@@ -143,22 +146,25 @@ pub fn parse_format_string<'a>(
                     // Double open angle brackets "<<":
                     context = Context::Text(tag_start + 1);
                 } else if c == '>' {
+                    use winnow::Parser as _;
+
                     // The end of a color code:
                     let tag_input = &input[tag_start..i + 1];
-                    let mut tag = parse::color_tag(tag_input)
-                        .map_err(|e| {
-                            use nom::Err;
-                            let (input, error) = match e {
-                                Err::Error(parse::Error { detail: Some(d), .. }) |
-                                Err::Failure(parse::Error { detail: Some(d), .. }) => {
-                                    (d.input, Error::ParseTag(d.message))
-                                }
-                                // Should never happen:
-                                _ => (tag_input, Error::UnableToParseTag(tag_input.to_string())),
-                            };
-                            err!([input] error)
-                        })?
-                        .1;
+                    let mut ti = tag_input;
+                    let mut tag = parse::color_tag.parse_next(&mut ti).map_err(|e| {
+                        use winnow::error::ErrMode;
+                        let (input, error) = match e {
+                            ErrMode::Backtrack(parse::Error {
+                                detail: Some(d), ..
+                            })
+                            | ErrMode::Cut(parse::Error {
+                                detail: Some(d), ..
+                            }) => (d.input, Error::ParseTag(d.message)),
+                            // Should never happen:
+                            _ => (tag_input, Error::UnableToParseTag(tag_input.to_string())),
+                        };
+                        err!([input] error)
+                    })?;
                     tag.set_span(span!(tag_input));
                     nb_open_tags += if tag.is_close { -1 } else { 1 };
                     // Group consecutive tags into one group, in order to improve optimization
