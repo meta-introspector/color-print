@@ -17,4 +17,4 @@ terminfo = []
 syn = { version = "2.0", features = ["full"] }
 quote = "1.0"
 proc-macro2 = "1.0"
-nom = "7.1"
+winnow = "0.6"
